@@ -70,7 +70,7 @@
 
 let
   pname = "helium";
-  version = "0.22.5.1";
+  version = "0.22.6.1";
 
   suffix = {
     aarch64-linux = "arm64";
@@ -80,8 +80,8 @@ let
   src = fetchurl {
     url = "https://github.com/imputnet/helium-linux/releases/download/${version}/helium-bin_${version}-1_${suffix}.deb";
     sha256 = {
-      aarch64-linux = "sha256-SLSCDvhNa3vhOCjVoBg+GiHV1pqhvsZBDQWm0g3/qQI=";
-      x86_64-linux = "sha256-JtcQveXPkQ7qlaGukKBdbu7PjPSIhecxM5c1Zio+fCk=";
+      aarch64-linux = "sha256-KlvwG488Y62qBhuZ4qSKMAUv5S4jdnIpGFojEUmF5FU=";
+      x86_64-linux = "sha256-cS5heXGUdOhrI+XXTlLYG0vXVkUA8o3RyiTObzh8vrw=";
     }.${stdenv.hostPlatform.system};
   };
 
