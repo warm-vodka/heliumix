@@ -5,76 +5,138 @@ on:
     - cron: '0 8 * * *'
   workflow_dispatch:
 
+# Serialise scheduled and manual runs so two bumps cannot race on main.
+concurrency:
+  group: update-helium
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  update:
+  check:
+    name: Check for new release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      update_needed: ${{ steps.compare.outputs.update_needed }}
+      latest: ${{ steps.compare.outputs.latest }}
+    steps:
+      - name: Read current version from helium.nix
+        id: current
+        run: |
+          repo="${GITHUB_REPOSITORY}"
+          current=$(curl -fsSL "https://raw.githubusercontent.com/${repo}/main/helium.nix" \
+            | sed -n 's/^  version = "\([^"]*\)";$/\1/p')
+          if [ -z "$current" ]; then
+            echo "::error::Could not read version from helium.nix on main"
+            exit 1
+          fi
+          echo "current=$current" >> "$GITHUB_OUTPUT"
 
+      - name: Fetch latest helium-linux release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(curl -fsS \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/imputnet/helium-linux/releases/latest \
+            | jq -r '.tag_name // empty')
+          if [ -z "$tag" ]; then
+            echo "::error::Could not resolve the latest helium-linux release"
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare versions
+        id: compare
+        env:
+          CURRENT: ${{ steps.current.outputs.current }}
+          LATEST: ${{ steps.latest.outputs.version }}
+        run: |
+          {
+            echo "current=$CURRENT"
+            echo "latest=$LATEST"
+            if [ "$CURRENT" = "$LATEST" ]; then
+              echo "update_needed=false"
+            else
+              echo "update_needed=true"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$CURRENT" = "$LATEST" ]; then
+            echo "Already on $CURRENT; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Update available: $CURRENT -> $LATEST" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  update:
+    name: Bump to ${{ needs.check.outputs.latest }}
+    needs: check
+    if: needs.check.outputs.update_needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
 
       - name: Install Nix
         uses: cachix/install-nix-action@v27
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 
-      - name: Check for Helium updates
-        id: check_update
-        run: |
-          CURRENT=$(grep -oP 'version = "\K[^"]+' helium.nix)
-
-          LATEST=$(curl -s --fail https://api.github.com/repos/imputnet/helium-linux/releases/latest | jq -r '.tag_name // empty') || LATEST=""
-          LATEST=$(echo "$LATEST" | sed 's/^v//')
-
-          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
-
-          if [ "$CURRENT" != "$LATEST" ] && [ -n "$LATEST" ]; then
-            echo "update_needed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "update_needed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Update version in helium.nix
-        if: steps.check_update.outputs.update_needed == 'true'
         run: |
-          sed -i "s/version = \"[^\"]*\"/version = \"${{ steps.check_update.outputs.latest }}\"/" helium.nix
+          sed -i "s/^  version = \"[^\"]*\";/  version = \"${VERSION}\";/" helium.nix
 
-      - name: Calculate new hashes
-        if: steps.check_update.outputs.update_needed == 'true'
-        id: hash
+      - name: Prefetch release artifacts
+        id: hashes
         run: |
-          VERSION="${{ steps.check_update.outputs.latest }}"
-          AMD64_HASH=$(nix store prefetch-file --json "https://github.com/imputnet/helium-linux/releases/download/${VERSION}/helium-bin_${VERSION}-1_amd64.deb" | jq -r .hash)
-          ARM64_HASH=$(nix store prefetch-file --json "https://github.com/imputnet/helium-linux/releases/download/${VERSION}/helium-bin_${VERSION}-1_arm64.deb" | jq -r .hash)
-          echo "amd64=$AMD64_HASH" >> "$GITHUB_OUTPUT"
-          echo "arm64=$ARM64_HASH" >> "$GITHUB_OUTPUT"
+          base="https://github.com/imputnet/helium-linux/releases/download/${VERSION}"
+
+          nix store prefetch-file --json "${base}/helium-bin_${VERSION}-1_amd64.deb" > amd64.json &
+          amd64_pid=$!
+          nix store prefetch-file --json "${base}/helium-bin_${VERSION}-1_arm64.deb" > arm64.json &
+          arm64_pid=$!
+
+          wait "$amd64_pid"
+          wait "$arm64_pid"
+
+          echo "amd64=$(jq -r .hash amd64.json)" >> "$GITHUB_OUTPUT"
+          echo "arm64=$(jq -r .hash arm64.json)" >> "$GITHUB_OUTPUT"
+          rm -f amd64.json arm64.json
 
       - name: Update hashes in helium.nix
-        if: steps.check_update.outputs.update_needed == 'true'
+        env:
+          AMD64_HASH: ${{ steps.hashes.outputs.amd64 }}
+          ARM64_HASH: ${{ steps.hashes.outputs.arm64 }}
         run: |
-          sed -i 's|x86_64-linux = "sha256-[^"]*"|x86_64-linux = "${{ steps.hash.outputs.amd64 }}"|' helium.nix
-          sed -i 's|aarch64-linux = "sha256-[^"]*"|aarch64-linux = "${{ steps.hash.outputs.arm64 }}"|' helium.nix
+          sed -i "s|x86_64-linux = \"sha256-[^\"]*\"|x86_64-linux = \"${AMD64_HASH}\"|" helium.nix
+          sed -i "s|aarch64-linux = \"sha256-[^\"]*\"|aarch64-linux = \"${ARM64_HASH}\"|" helium.nix
+          git diff -- helium.nix
 
       - name: Test build
-        if: steps.check_update.outputs.update_needed == 'true'
-        run: |
-          nix build .#helium .#helium-wv
+        run: nix build --no-link --print-build-logs .#helium .#helium-wv
 
       - name: Commit and push changes
-        if: steps.check_update.outputs.update_needed == 'true'
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout -B main origin/main
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add helium.nix
-          git commit -m "chore: update Helium to ${{ steps.check_update.outputs.latest }}" || echo "No changes to commit"
-          git push origin main
+          if git diff --cached --quiet; then
+            echo "Already up to date; nothing to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: update Helium to ${VERSION}"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
