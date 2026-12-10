@@ -14,8 +14,11 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
-          helium = pkgs.callPackage ./helium.nix { widevine-cdm = null; };
-          helium-wv = pkgs.callPackage ./helium.nix { widevine-cdm = pkgs.widevine-cdm; };
+          helium = pkgs.callPackage ./helium.nix { };
+          # Deprecated: Helium ships with Widevine, so this is now just `helium`.
+          helium-wv = builtins.trace
+            "helium-wv is deprecated: Helium ships with Widevine, use helium instead"
+            self.packages.${system}.helium;
           default = self.packages.${system}.helium;
         }
       );

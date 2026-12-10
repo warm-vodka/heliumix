@@ -3,7 +3,9 @@
 let
   cfg = config.programs.helium;
 
-  heliumPkg = if cfg.withWidevine then pkgs.helium-wv else cfg.package;
+  heliumPkg = lib.warnIf cfg.withWidevine
+    "programs.helium.withWidevine is deprecated: Helium ships with Widevine, so it no longer changes the package"
+    cfg.package;
 
   packageWithFlags = heliumPkg.override { inherit (cfg) flags; };
 in
@@ -14,11 +16,15 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       description = "The Helium package to use.";
-      default = pkgs.callPackage ../../helium.nix { widevine-cdm = null; };
+      default = pkgs.callPackage ../../helium.nix { };
       defaultText = "The helium package from this flake";
     };
 
-    withWidevine = lib.mkEnableOption "Widevine DRM support (uses helium-wv package)";
+    withWidevine = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Deprecated: Helium ships with Widevine, so this option no longer changes the package.";
+    };
 
     flags = lib.mkOption {
       type = lib.types.listOf lib.types.str;
