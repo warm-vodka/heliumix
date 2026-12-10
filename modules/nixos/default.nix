@@ -1,22 +1,25 @@
-{ config, lib, pkgs, ... }:
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
   cfg = config.programs.helium;
 
-  heliumPkg = lib.warnIf cfg.withWidevine
+  heliumPkg =
+    lib.warnIf cfg.withWidevine
     "programs.helium.withWidevine is deprecated: Helium ships with Widevine, so it no longer changes the package"
     cfg.package;
 
-  packageWithFlags = heliumPkg.override { inherit (cfg) flags; };
-in
-{
+  packageWithFlags = heliumPkg.override {inherit (cfg) flags;};
+in {
   options.programs.helium = {
     enable = lib.mkEnableOption "Helium Browser";
 
     package = lib.mkOption {
       type = lib.types.package;
       description = "The Helium package to use.";
-      default = pkgs.callPackage ../../helium.nix { };
+      default = pkgs.callPackage ../../helium.nix {};
       defaultText = "The helium package from this flake";
     };
 
@@ -28,8 +31,11 @@ in
 
     flags = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ ];
-      example = [ "--disable-gpu" "--ozone-platform-hint=auto" ];
+      default = [];
+      example = [
+        "--disable-gpu"
+        "--ozone-platform-hint=auto"
+      ];
       description = ''
         Additional command-line flags passed to Helium.
 
@@ -40,7 +46,7 @@ in
 
     policies = lib.mkOption {
       type = lib.types.attrs;
-      default = { };
+      default = {};
       example = lib.literalExpression ''
         {
           "BrowserSignin" = 0;
@@ -57,9 +63,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ packageWithFlags ];
+    environment.systemPackages = [packageWithFlags];
 
-    environment.etc = lib.optionalAttrs (cfg.policies != { }) {
+    environment.etc = lib.optionalAttrs (cfg.policies != {}) {
       "chromium/policies/managed/helium-nixos.json" = {
         text = builtins.toJSON cfg.policies;
       };
